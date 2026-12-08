@@ -1,0 +1,151 @@
+---
+- name: Verify
+  hosts: all
+  tasks:
+    - name: Ping Redis
+      ansible.builtin.command: /opt/redis/bin/redis-cli -h 127.0.0.1 ping
+      register: redis_ping
+      changed_when: false
+
+    - name: Read the running Redis version
+      ansible.builtin.command: /opt/redis/bin/redis-cli -h 127.0.0.1 info server
+      register: redis_info
+      changed_when: false
+
+    - name: Assert Redis answers and runs the requested version
+      ansible.builtin.assert:
+        that:
+          - redis_ping.stdout == 'PONG'
+          - "'redis_version:8.10.2' in redis_info.stdout"
+
+    - name: Assert the backup cron job is installed
+      ansible.builtin.stat:
+        path: /etc/cron.d/backup_redis
+      register: redis_backup_cron
+
+    - name: Check the backup cron job exists
+      ansible.builtin.assert:
+        that:
+          - redis_backup_cron.stat.exists
+
+- name: Verify a re-run restarts a daemon left on the old version
+  hosts: all
+  vars:
+    redis_version: "8.10.2"
+    redis_bind_address: "127.0.0.1"
+    redis_backup_enabled: false
+  tasks:
+    - name: Stop Redis before downgrading
+      ansible.builtin.systemd:
+        name: redis_6379
+        state: stopped
+
+    # Redis 8.2 cannot load a snapshot written by a newer Redis.
+    - name: Remove the snapshot the older Redis cannot read
+      ansible.builtin.file:
+        path: /var/lib/redis/6379/dump.rdb
+        state: absent
+
+    - name: Put the older Redis server binary in place
+      ansible.builtin.copy:
+        src: /root/redis-server-8.2.1
+        dest: /opt/redis/bin/redis-server
+        remote_src: true
+        mode: "0755"
+
+    - name: Run the older Redis server
+      ansible.builtin.systemd:
+        name: redis_6379
+        state: started
+
+    - name: Put the requested Redis server binary back without restarting
+      ansible.builtin.copy:
+        src: /usr/local/src/redis-8.10.2/src/redis-server
+        dest: /opt/redis/bin/redis-server
+        remote_src: true
+        mode: "0755"
+
+    - name: Read the running Redis version before the re-run
+      ansible.builtin.command: /opt/redis/bin/redis-cli -h 127.0.0.1 info server
+      register: redis_info_before
+      changed_when: false
+
+    - name: Re-run the role
+      ansible.builtin.include_role:
+        name: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+
+    - name: Apply the pending restart
+      ansible.builtin.meta: flush_handlers
+
+    - name: Read the running Redis version after the re-run
+      ansible.builtin.command: /opt/redis/bin/redis-cli -h 127.0.0.1 info server
+      register: redis_info_after
+      changed_when: false
+
+    - name: Assert the re-run restarted Redis on the requested version
+      ansible.builtin.assert:
+        that:
+          - "'redis_version:8.2.1' in redis_info_before.stdout"
+          - "'redis_version:8.10.2' in redis_info_after.stdout"
+        fail_msg: "before: {{ redis_info_before.stdout_lines[1:3] }} after: {{ redis_info_after.stdout_lines[1:3] }}"
+
+- name: Verify a failed build keeps the installed Redis
+  hosts: all
+  vars:
+    redis_version: "0.0.0-broken"
+    redis_bind_address: "127.0.0.1"
+    redis_backup_enabled: false
+    broken_source: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/redis-{{ redis_version }}"
+  tasks:
+    - name: Create the broken source directories
+      ansible.builtin.file:
+        path: "{{ broken_source }}/src"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+
+    - name: Create a Redis source tree whose build fails
+      ansible.builtin.copy:
+        dest: "{{ broken_source }}/{{ item }}"
+        content: ".RECIPEPREFIX = >\nall install:\n>false\n"
+        mode: "0644"
+      delegate_to: localhost
+      loop:
+        - Makefile
+        - src/Makefile
+
+    - name: Pack the broken source tree  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        cmd: "tar -czf {{ broken_source | basename }}.tar.gz {{ broken_source | basename }}"
+        chdir: "{{ broken_source | dirname }}"
+        creates: "{{ broken_source }}.tar.gz"
+      delegate_to: localhost
+
+    - name: Run the role with the broken source
+      block:
+        - name: Upgrade to the broken version
+          ansible.builtin.include_role:
+            name: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            redis_tarball: "{{ broken_source }}.tar.gz"
+
+        - name: Fail because the broken build succeeded
+          ansible.builtin.fail:
+            msg: The broken Redis build did not fail
+      rescue:
+        - name: Read the installed Redis version after the failed build
+          ansible.builtin.command: /opt/redis/bin/redis-server --version
+          register: redis_after_failure
+          changed_when: false
+
+        - name: Ping Redis after the failed build
+          ansible.builtin.command: /opt/redis/bin/redis-cli -h 127.0.0.1 ping
+          register: redis_ping_after_failure
+          changed_when: false
+
+        - name: Assert the failed build left the old Redis in place
+          ansible.builtin.assert:
+            that:
+              - "'The broken Redis build did not fail' not in ansible_failed_result.msg | default('')"
+              - "'v=8.10.2 ' in redis_after_failure.stdout"
+              - redis_ping_after_failure.stdout == 'PONG'
