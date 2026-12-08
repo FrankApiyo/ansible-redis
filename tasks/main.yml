@@ -1,1 +1,143 @@
 ---
+- name: Build and install Redis from source
+  when: redis_install_from_source | default(true) | bool
+  become: true
+  tags:
+    - redis
+  block:
+    - name: Download the Redis source
+      ansible.builtin.include_role:
+        name: DavidWittman.redis
+        tasks_from: download.yml
+
+    - name: Install the Redis build dependencies
+      ansible.builtin.include_role:
+        name: DavidWittman.redis
+        tasks_from: dependencies.yml
+
+    - name: Install the C++ compiler Redis 8 needs to build
+      ansible.builtin.apt:
+        name: g++
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # From Redis 8.10 a plain `make` also builds the bundled modules, which need toolchains this role does not install.
+    # DavidWittman.redis skips its own compile once src/redis-server exists.
+    - name: Build the Redis server without the bundled modules
+      ansible.builtin.shell: >-
+        umask 0022 && make -C src -j{{ ansible_facts['processor_nproc'] | default(1) }} all
+        {{ '32bit' if redis_make_32bit | default(false) | bool else '' }}
+        {{ 'BUILD_TLS=yes' if redis_make_tls | default(false) | bool else '' }}
+      args:
+        chdir: "/usr/local/src/redis-{{ redis_version }}"
+        creates: "/usr/local/src/redis-{{ redis_version }}/src/redis-server"
+      when: not ansible_check_mode
+
+    - name: Read the installed Redis version
+      ansible.builtin.command: "{{ redis_install_dir | default('/opt/redis') }}/bin/redis-server --version"
+      register: redis_installed_version
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # DavidWittman.redis skips `make install` while redis-server exists, so a version bump would never install.
+    - name: Install the new Redis version
+      when:
+        - not ansible_check_mode
+        - redis_installed_version.rc == 0
+        - ('v=' ~ redis_version ~ ' ') not in redis_installed_version.stdout
+      vars:
+        redis_live_dir: "{{ redis_install_dir | default('/opt/redis') }}"
+        redis_staging_dir: "{{ redis_live_dir }}/.staging-{{ redis_version }}"
+      block:
+        - name: Stage the built Redis next to the live install
+          ansible.builtin.shell: "rm -rf {{ redis_staging_dir }} && umask 0022 && make PREFIX={{ redis_staging_dir }} install"
+          args:
+            chdir: "/usr/local/src/redis-{{ redis_version }}"
+          changed_when: true
+
+        - name: Read the staged Redis version
+          ansible.builtin.command: "{{ redis_staging_dir }}/bin/redis-server --version"
+          register: redis_staged_version
+          changed_when: false
+          failed_when: ('v=' ~ redis_version ~ ' ') not in redis_staged_version.stdout
+
+        # rename(2) within one filesystem replaces each binary in a single step.
+        - name: Promote the staged Redis binaries
+          ansible.builtin.shell: >-
+            set -e;
+            mkdir -p {{ redis_live_dir }}/bin;
+            for f in {{ redis_staging_dir }}/bin/*; do mv -f "$f" {{ redis_live_dir }}/bin/; done
+          changed_when: true
+          notify: restart redis
+      always:
+        - name: Remove the Redis staging directory
+          ansible.builtin.file:
+            path: "{{ redis_staging_dir }}"
+            state: absent
+
+    - name: Read the running Redis version
+      ansible.builtin.command: >-
+        {{ redis_install_dir | default('/opt/redis') }}/bin/redis-cli
+        {{ ('-s ' ~ redis_socket_path) if (redis_port | default(6379) | int) == 0 else ('-h 127.0.0.1 -p ' ~ (redis_port | default(6379))) }}
+        INFO server
+      environment:
+        REDISCLI_AUTH: "{{ redis_password | default('', true) or '' }}"
+      register: redis_running_info
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+
+    # A run that stopped after promoting the binaries leaves the old daemon running.
+    - name: Restart Redis when the running version differs from the requested one
+      ansible.builtin.debug:
+        msg: "Redis is running an older version than {{ redis_version }}"
+      when:
+        - redis_running_info.rc == 0
+        - "'redis_version:' in redis_running_info.stdout"
+        - ('redis_version:' ~ redis_version) not in redis_running_info.stdout_lines
+      changed_when: true
+      notify: restart redis
+
+- name: Install and configure Redis
+  ansible.builtin.import_role:
+    name: DavidWittman.redis
+  vars:
+    redis_bind: "{{ redis_bind_address }}"
+  become: true
+  tags:
+    - redis
+
+- name: Import GPG keys for backups
+  ansible.builtin.import_role:
+    name: onaio.gpg-import
+  vars:
+    gpg_user: "{{ redis_backup_system_user }}"
+    gpg_group: "{{ redis_backup_system_group }}"
+    gpg_private_key: "{{ redis_backup_gpg_private_key }}"
+    gpg_private_key_passphrase: "{{ redis_backup_gpg_pass }}"
+    gpg_public_key: "{{ redis_backup_gpg_public_key }}"
+    gpg_trust_file: "{{ redis_backup_gpg_trust_file }}"
+  when: redis_backup_enabled | bool and redis_backup_import_gpg_keys | bool
+  tags:
+    - backup
+    - gpg-import
+
+- name: Back up Redis
+  ansible.builtin.import_role:
+    name: onaio.backup
+  vars:
+    backup_cron_filename: "{{ redis_backup_cron_filename }}"
+    backup_enabled: "{{ redis_backup_enabled }}"
+    backup_profiles: "{{ redis_backup_profiles }}"
+    backup_max_age: "{{ redis_backup_max_age }}"
+    backup_full_max_age: "{{ redis_backup_full_max_age }}"
+    backup_target_user: "{{ redis_backup_target_user }}"
+    backup_target_pass: "{{ redis_backup_target_pass }}"
+  become: true
+  when: redis_backup_enabled | bool
+  tags:
+    - backup
