@@ -23,7 +23,7 @@
         cache_valid_time: 3600
       when: ansible_facts['os_family'] == 'Debian'
 
-    # From Redis 8.10 a plain `make` also builds the bundled modules, which need toolchains this role does not install.
+    # From Redis 8.10, a plain `make` also builds the bundled modules. They need toolchains that this role does not install.
     # DavidWittman.redis skips its own compile once src/redis-server exists.
     - name: Build the Redis server without the bundled modules
       ansible.builtin.shell: >-
@@ -42,7 +42,7 @@
       failed_when: false
       check_mode: false
 
-    # DavidWittman.redis skips `make install` while redis-server exists, so a version bump would never install.
+    # DavidWittman.redis skips `make install` if redis-server exists. Without this block, a new `redis_version` installs nothing.
     - name: Install the new Redis version
       when:
         - not ansible_check_mode
@@ -91,7 +91,7 @@
       check_mode: false
       no_log: true
 
-    # A run that stopped after promoting the binaries leaves the old daemon running.
+    # If a run stops after it moves the binaries, the old daemon continues to run.
     - name: Restart Redis when the running version differs from the requested one
       ansible.builtin.debug:
         msg: "Redis is running an older version than {{ redis_version }}"
