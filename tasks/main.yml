@@ -102,12 +102,14 @@
       changed_when: true
       notify: restart redis
 
+# In check mode the source tree is never extracted, so the upstream build tasks fail. Their errors show as "ignoring".
 - name: Install and configure Redis
   ansible.builtin.import_role:
     name: DavidWittman.redis
   vars:
     redis_bind: "{{ redis_bind_address }}"
   become: true
+  ignore_errors: "{{ ansible_check_mode }}"
   tags:
     - redis
 
