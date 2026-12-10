@@ -59,7 +59,6 @@
         name: g++
         state: present
         update_cache: true
-        cache_valid_time: 3600
       when: ansible_facts['os_family'] == 'Debian'
 
     # From Redis 8.10, a plain `make` also builds the bundled modules. They need toolchains that this role does not install.

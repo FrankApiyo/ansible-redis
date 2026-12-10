@@ -142,10 +142,20 @@
         mode: "0644"
       delegate_to: localhost
       loop:
+        # Like install(1), the install replaces redis-server instead of writing into it.
         - path: Makefile
-          content: ".RECIPEPREFIX = >\ninstall:\n>mkdir -p $(PREFIX)/bin\n>echo partial > $(PREFIX)/bin/redis-server\n>false\n"
+          content: |
+            .RECIPEPREFIX = >
+            install:
+            >mkdir -p $(PREFIX)/bin
+            >rm -f $(PREFIX)/bin/redis-server
+            >echo partial > $(PREFIX)/bin/redis-server
+            >false
         - path: src/Makefile
-          content: ".RECIPEPREFIX = >\nall:\n>cp /bin/true redis-server\n"
+          content: |
+            .RECIPEPREFIX = >
+            all:
+            >cp /bin/true redis-server
 
     - name: Pack the broken source tree  # noqa: command-instead-of-module
       ansible.builtin.command:
@@ -183,7 +193,7 @@
         - name: Find Redis staging directories
           ansible.builtin.find:
             paths: /opt/redis
-            patterns: ".staging-*"
+            patterns: ".staging"
             file_type: directory
             hidden: true
           register: redis_staging_dirs
