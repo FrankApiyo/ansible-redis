@@ -11,4 +11,4 @@ roles:
   - name: onaio.backup
     src: https://github.com/onaio/ansible-backup.git
     scm: git
-    version: e5521f5b94a0b1a5d4dc61e0334a2ee56b543584
+    version: ea30b618c6a411db2f08b2430c91334070c1adf8

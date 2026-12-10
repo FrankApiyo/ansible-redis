@@ -16,3 +16,8 @@
         dest: /root/redis-server-8.2.1
         remote_src: true
         mode: "0755"
+
+    - name: Remove the C++ compiler so the role must install it
+      ansible.builtin.apt:
+        name: g++
+        state: absent

@@ -4,7 +4,36 @@
   become: true
   tags:
     - redis
+  vars:
+    redis_live_dir: "{{ redis_install_dir | default('/opt/redis') }}"
+    redis_source_dir: "/usr/local/src/redis-{{ redis_version }}"
   block:
+    - name: Check the Redis variables
+      ansible.builtin.include_role:
+        name: DavidWittman.redis
+        tasks_from: check_vars.yml
+
+    - name: Read the installed Redis version
+      ansible.builtin.command: "{{ redis_live_dir }}/bin/redis-server --version"
+      register: redis_installed_version
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # Redis cannot load data that a newer Redis wrote.
+    - name: Refuse to install an older Redis
+      ansible.builtin.fail:
+        msg: >-
+          Redis {{ redis_installed_release }} is installed and redis_version is {{ redis_version }}.
+          Set redis_allow_downgrade to true to install the older version.
+      vars:
+        redis_installed_release: "{{ redis_installed_version.stdout | regex_findall('v=([0-9.]+) ') | first | default('') }}"
+      when:
+        - not (redis_allow_downgrade | bool)
+        - redis_installed_release | length > 0
+        - redis_version is match('^[0-9]+([.][0-9]+)*$')
+        - redis_installed_release is version(redis_version, '>')
+
     - name: Download the Redis source
       ansible.builtin.include_role:
         name: DavidWittman.redis
@@ -27,35 +56,26 @@
     # DavidWittman.redis skips its own compile once src/redis-server exists.
     - name: Build the Redis server without the bundled modules
       ansible.builtin.shell: >-
-        umask 0022 && make -C src -j{{ ansible_facts['processor_nproc'] | default(1) }} all
-        {{ '32bit' if redis_make_32bit | default(false) | bool else '' }}
+        umask 0022 && make -C src -j{{ ansible_facts['processor_nproc'] | default(1) }}
+        {{ '32bit' if redis_make_32bit | default(false) | bool else 'all' }}
         {{ 'BUILD_TLS=yes' if redis_make_tls | default(false) | bool else '' }}
       args:
-        chdir: "/usr/local/src/redis-{{ redis_version }}"
-        creates: "/usr/local/src/redis-{{ redis_version }}/src/redis-server"
+        chdir: "{{ redis_source_dir }}"
+        creates: "{{ redis_source_dir }}/src/redis-server"
       when: not ansible_check_mode
-
-    - name: Read the installed Redis version
-      ansible.builtin.command: "{{ redis_install_dir | default('/opt/redis') }}/bin/redis-server --version"
-      register: redis_installed_version
-      changed_when: false
-      failed_when: false
-      check_mode: false
 
     # DavidWittman.redis skips `make install` if redis-server exists. Without this block, a new `redis_version` installs nothing.
     - name: Install the new Redis version
       when:
         - not ansible_check_mode
-        - redis_installed_version.rc == 0
         - ('v=' ~ redis_version ~ ' ') not in redis_installed_version.stdout
       vars:
-        redis_live_dir: "{{ redis_install_dir | default('/opt/redis') }}"
         redis_staging_dir: "{{ redis_live_dir }}/.staging-{{ redis_version }}"
       block:
         - name: Stage the built Redis next to the live install
-          ansible.builtin.shell: "rm -rf {{ redis_staging_dir }} && umask 0022 && make PREFIX={{ redis_staging_dir }} install"
+          ansible.builtin.shell: "rm -rf {{ redis_staging_dir | quote }} && umask 0022 && make PREFIX={{ redis_staging_dir | quote }} install"
           args:
-            chdir: "/usr/local/src/redis-{{ redis_version }}"
+            chdir: "{{ redis_source_dir }}"
           changed_when: true
 
         - name: Read the staged Redis version
@@ -68,8 +88,8 @@
         - name: Promote the staged Redis binaries
           ansible.builtin.shell: >-
             set -e;
-            mkdir -p {{ redis_live_dir }}/bin;
-            for f in {{ redis_staging_dir }}/bin/*; do mv -f "$f" {{ redis_live_dir }}/bin/; done
+            mkdir -p {{ (redis_live_dir ~ '/bin') | quote }};
+            for f in {{ redis_staging_dir | quote }}/bin/*; do mv -f "$f" {{ (redis_live_dir ~ '/bin/') | quote }}; done
           changed_when: true
           notify: restart redis
       always:
@@ -78,38 +98,47 @@
             path: "{{ redis_staging_dir }}"
             state: absent
 
-    - name: Read the running Redis version
-      ansible.builtin.command: >-
-        {{ redis_install_dir | default('/opt/redis') }}/bin/redis-cli
-        {{ ('-s ' ~ redis_socket_path) if (redis_port | default(6379) | int) == 0 else ('-h 127.0.0.1 -p ' ~ (redis_port | default(6379))) }}
-        INFO server
-      environment:
-        REDISCLI_AUTH: "{{ redis_password | default('', true) or '' }}"
-      register: redis_running_info
+    # A replaced binary shows as "(deleted)" in /proc/<pid>/exe until the server restarts.
+    - name: Read the executable of the running Redis server
+      ansible.builtin.shell: >-
+        pid=$(systemctl show --property MainPID --value {{ redis_unit | quote }});
+        if [ "${pid:-0}" -gt 0 ]; then readlink /proc/"$pid"/exe; fi
+      vars:
+        redis_unit: "{{ redis_service_name | default('redis_' ~ (redis_port | default(6379))) }}"
+      register: redis_running_exe
       changed_when: false
       failed_when: false
       check_mode: false
-      no_log: true
+      when: redis_as_service | default(true) | bool
 
-    # If a run stops after it moves the binaries, the old daemon continues to run.
-    - name: Restart Redis when the running version differs from the requested one
+    # A run that stops after it moves the binaries leaves the old server running.
+    - name: Restart Redis when its binary was replaced
       ansible.builtin.debug:
-        msg: "Redis is running an older version than {{ redis_version }}"
+        msg: The running Redis server uses a binary that was replaced
       when:
-        - redis_running_info.rc == 0
-        - "'redis_version:' in redis_running_info.stdout"
-        - ('redis_version:' ~ redis_version) not in redis_running_info.stdout_lines
+        - redis_as_service | default(true) | bool
+        - redis_running_exe.stdout | default('') is search(' [(]deleted[)]$')
       changed_when: true
       notify: restart redis
 
-# In check mode the source tree is never extracted, so the upstream build tasks fail. Their errors show as "ignoring".
-- name: Install and configure Redis
+- name: Find the extracted Redis source
+  ansible.builtin.stat:
+    path: "/usr/local/src/redis-{{ redis_version }}/Makefile"
+  register: redis_source_makefile
+  when: ansible_check_mode
+  tags:
+    - redis
+
+# Check mode does not extract the source of a new version, so the upstream compile and install fail.
+# Only in that case, check mode ignores the errors of DavidWittman.redis.
+- name: Install and configure Redis  # noqa: ignore-errors
   ansible.builtin.import_role:
     name: DavidWittman.redis
   vars:
     redis_bind: "{{ redis_bind_address }}"
   become: true
-  ignore_errors: "{{ ansible_check_mode }}"
+  become_user: root
+  ignore_errors: "{{ ansible_check_mode and not (redis_source_makefile.stat.exists | default(false)) }}"
   tags:
     - redis
 
@@ -140,6 +169,7 @@
     backup_target_user: "{{ redis_backup_target_user }}"
     backup_target_pass: "{{ redis_backup_target_pass }}"
   become: true
+  become_user: root
   when: redis_backup_enabled | bool
   tags:
     - backup
