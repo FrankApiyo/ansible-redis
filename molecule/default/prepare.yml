@@ -7,9 +7,12 @@
     redis_backup_enabled: false
   tasks:
     # Redis 8.2 builds a C++ library, so the role must install g++.
-    - name: Remove the C++ compiler before the role builds Redis 8.2
+    # The image has build-essential, so also remove make to show that the role installs its build tools.
+    - name: Remove the C++ compiler and make before the role builds Redis 8.2
       ansible.builtin.apt:
-        name: g++
+        name:
+          - g++
+          - make
         state: absent
 
     - name: Install an older Redis to upgrade from

@@ -27,7 +27,7 @@
         src: /etc/ansible/facts.d/redis.fact
       register: redis_fact_file
 
-    - name: Assert Redis answers and runs the requested version
+    - name: Assert Redis answers, runs the requested version and listens on 127.0.0.1
       ansible.builtin.assert:
         that:
           - redis_ping.stdout == 'PONG'
@@ -105,6 +105,7 @@
         that:
           - "'redis_version:8.2.1' in redis_info_before.stdout_lines"
           - "'redis_version:8.10.2' in redis_info_after.stdout_lines"
+          - redis_running_exe.stdout is search(' [(]deleted[)]$')
         fail_msg: "before: {{ redis_info_before.stdout_lines[1:3] }} after: {{ redis_info_after.stdout_lines[1:3] }}"
 
 - name: Verify the role refuses to install an older Redis
@@ -302,6 +303,8 @@
     redis_bind_address: "127.0.0.1"
     redis_backup_enabled: false
     redis_sentinel: true
+    # A Sentinel run must not write the Redis server config.
+    redis_timeout: 123
     # Sentinel does not resolve host names unless resolve-hostnames is set.
     redis_sentinel_monitors:
       - name: master01
@@ -356,6 +359,11 @@
         name: redis_6379
       register: server_after
 
+    - name: Read the Redis server timeout after the Sentinel runs
+      ansible.builtin.command: /opt/redis/bin/redis-cli -h 127.0.0.1 config get timeout
+      register: server_timeout_after_sentinel
+      changed_when: false
+
     - name: Assert the re-run restarted Sentinel and left the Redis server alone
       ansible.builtin.assert:
         that:
@@ -366,6 +374,7 @@
           - sentinel_after.stdout_lines[1] is not search(' [(]deleted[)]$')
           - server_before.status.MainPID | int > 0
           - server_after.status.MainPID == server_before.status.MainPID
+          - server_timeout_after_sentinel.stdout_lines != ['timeout', '123']
           # Sentinel rewrites its own config file, so the upstream config task also restarts it. Check the role found the replaced binary.
           - redis_running_exe.cmd is search('sentinel_26379')
           - redis_running_exe.stdout is search(' [(]deleted[)]$')

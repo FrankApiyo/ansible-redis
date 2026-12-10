@@ -100,6 +100,7 @@
         - name: Promote the staged Redis binaries
           ansible.builtin.shell: >-
             set -e;
+            umask 0022;
             mkdir -p {{ (redis_live_dir ~ '/bin') | quote }};
             for f in {{ redis_staging_dir | quote }}/bin/*; do mv -f "$f" {{ (redis_live_dir ~ '/bin/') | quote }}; done
           changed_when: true
@@ -148,7 +149,7 @@
     - redis
     - install
 
-# Check mode does not extract the source of a new version. The upstream compile and install then fail, because their working directory does not exist.
+# Check mode does not extract the Redis source. Without it, the upstream compile and install fail, because their working directory does not exist.
 - name: Install Redis  # noqa: ignore-errors
   ansible.builtin.import_role:
     name: DavidWittman.redis
