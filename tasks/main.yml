@@ -51,17 +51,18 @@
       tags:
         - download
 
-    - name: Install the Redis build dependencies
-      ansible.builtin.import_role:
-        name: DavidWittman.redis
-        tasks_from: dependencies.yml
-
+    # update_cache here also fills empty package lists, which the upstream dependencies task (cache_valid_time) does not refresh.
     - name: Install the C++ compiler that Redis 8.0 to 8.6 need to build
       ansible.builtin.apt:
         name: g++
         state: present
         update_cache: true
       when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Install the Redis build dependencies
+      ansible.builtin.import_role:
+        name: DavidWittman.redis
+        tasks_from: dependencies.yml
 
     # From Redis 8.10, a plain `make` also builds the bundled modules, and from Redis 8.12 so does the top-level `make install`.
     # The modules need toolchains that this role does not install, so the role builds and installs from src.
