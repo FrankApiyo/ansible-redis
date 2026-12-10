@@ -22,7 +22,7 @@ With ansible-core 2.19 and later, `redis_tarball` does not work. DavidWittman.re
 
 When `redis_version` is not the installed version, the role builds the new version, stages it and then moves the binaries into place. If the build or the install fails, the old version stays installed and running.
 
-When `redis_as_service` is true and systemd runs Redis, the role restarts Redis if the binary of the running server was replaced. This includes a re-run after a run that stopped before the restart. When `redis_sentinel` is true, the role restarts `sentinel_<redis_sentinel_port>` instead. When `redis_as_service` is false or systemd does not run Redis, restart Redis yourself after an upgrade.
+When `redis_as_service` is true and systemd runs Redis, the role restarts Redis if the binary of the running server was replaced. This includes a re-run after a run that stopped before the restart. When `redis_sentinel` is true, the role restarts `sentinel_<redis_sentinel_port>` instead. When `redis_as_service` is false, restart Redis yourself after an upgrade. Without systemd, the role restarts Redis only in the run that installs the new version.
 
 In check mode, the role does not extract the Redis source. When the source of `redis_version` is not on the host, the role ignores the errors of the tasks in DavidWittman.redis `tasks/install.yml`. The compile and install tasks in that file fail, because their working directory does not exist. Ansible cannot ignore errors for only some of the tasks in an imported file.
 
