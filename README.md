@@ -24,11 +24,17 @@ When `redis_version` is not the installed version, the role builds the new versi
 
 When systemd runs Redis, the role restarts Redis if the binary of the running server was replaced. This includes a re-run after a run that stopped before the restart. When `redis_sentinel` is true, the role restarts `sentinel_<redis_sentinel_port>` instead.
 
-The tag `redis` runs the whole role. The tag `install` downloads, builds and installs Redis, `download` only downloads the source, and `config` writes the Redis or Sentinel configuration.
-
 In check mode, the role does not extract the source of a new `redis_version`. In that case only, it ignores the errors of the tasks in DavidWittman.redis `tasks/install.yml`. The compile and install tasks in that file fail, because their working directory does not exist. Ansible cannot ignore errors for only some of the tasks in an imported file.
 
 The role does not install a version older than the installed one, because an older Redis cannot always read data that a newer Redis wrote. To install it anyway, set `redis_allow_downgrade: true`. The role does not do this check when `redis_version` is not a numeric version.
+
+## Tags
+
+- `redis` runs all tasks except the backup tasks.
+- `install` downloads, builds and installs Redis. When `redis_install_from_source` is false, it installs the Redis package.
+- `download` downloads and extracts the Redis source.
+- `config` configures and starts Redis or Sentinel.
+- `backup` and `gpg-import` run the backup tasks.
 
 ## Backup
 

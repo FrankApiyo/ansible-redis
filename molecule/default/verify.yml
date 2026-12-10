@@ -17,12 +17,18 @@
       register: redis_cli_version
       changed_when: false
 
+    - name: Read the Redis local facts
+      ansible.builtin.slurp:
+        src: /etc/ansible/facts.d/redis.fact
+      register: redis_fact_file
+
     - name: Assert Redis answers and runs the requested version
       ansible.builtin.assert:
         that:
           - redis_ping.stdout == 'PONG'
           - "'redis_version:8.10.2' in redis_info.stdout_lines"
           - redis_cli_version.stdout is search('^redis-cli 8[.]10[.]2( |$)')
+          - (redis_fact_file.content | b64decode | from_json).bind == '127.0.0.1'
 
     - name: Find the backup cron job file
       ansible.builtin.stat:
@@ -170,7 +176,7 @@
       ansible.builtin.command:
         cmd: "tar -czf {{ broken_source | basename }}.tar.gz {{ broken_source | basename }}"
         chdir: "{{ broken_source | dirname }}"
-        creates: "{{ broken_source }}.tar.gz"
+      changed_when: true
       delegate_to: localhost
 
     - name: Copy the broken source tarball to the instance
@@ -249,6 +255,8 @@
       ansible.builtin.command: >-
         ansible-playbook --inventory {{ lookup('env', 'MOLECULE_INVENTORY_FILE') | quote }}
         --tags config {{ tags_playbook | quote }}
+      environment:
+        ANSIBLE_NOCOLOR: "1"
       register: config_run
       changed_when: true
       delegate_to: localhost

@@ -15,14 +15,13 @@
       else (redis_service_name | default('redis_' ~ (redis_port | default(6379)))) }}
     redis_restart_handler: "{{ 'restart sentinel' if redis_runs_sentinel else 'restart redis' }}"
   block:
+    # Static imports load the handlers before the last import below, so a notification never runs a copy with this block's `when`.
     - name: Check the Redis variables
-      ansible.builtin.include_role:
+      ansible.builtin.import_role:
         name: DavidWittman.redis
         tasks_from: check_vars.yml
-        apply:
-          tags:
-            - redis
-            - install
+      tags:
+        - download
 
     - name: Read the installed Redis version
       ansible.builtin.command: "{{ redis_live_dir }}/bin/redis-server --version"
@@ -46,25 +45,16 @@
         - redis_installed_release is version(redis_version, '>')
 
     - name: Download the Redis source
-      ansible.builtin.include_role:
+      ansible.builtin.import_role:
         name: DavidWittman.redis
         tasks_from: download.yml
-        apply:
-          tags:
-            - redis
-            - install
-            - download
       tags:
         - download
 
     - name: Install the Redis build dependencies
-      ansible.builtin.include_role:
+      ansible.builtin.import_role:
         name: DavidWittman.redis
         tasks_from: dependencies.yml
-        apply:
-          tags:
-            - redis
-            - install
 
     - name: Install the C++ compiler that Redis 8.0 to 8.6 need to build
       ansible.builtin.apt:
@@ -219,7 +209,7 @@
     - redis
 
 # Each import of DavidWittman.redis loads its handlers with the `when` of that import, and a notification runs the last loaded copy.
-# This import has no `when`, so its copy of "restart redis" and "restart sentinel" always runs when notified.
+# This import has no `when` and is the last one, so its copy always runs when notified. It also runs check_vars.yml again, which only checks variables.
 - name: Load the DavidWittman.redis handlers without a condition
   ansible.builtin.import_role:
     name: DavidWittman.redis
