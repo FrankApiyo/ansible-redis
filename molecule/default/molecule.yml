@@ -26,6 +26,8 @@ scenario:
     - syntax
     - create
     - prepare
+    # Check mode while the older Redis is installed and the requested source is not extracted.
+    - check
     - converge
     - idempotence
     - check

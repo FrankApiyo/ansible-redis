@@ -22,7 +22,9 @@ With ansible-core 2.19 and later, `redis_tarball` does not work. DavidWittman.re
 
 When `redis_version` is not the installed version, the role builds the new version, stages it and then moves the binaries into place. If the build or the install fails, the old version stays installed and running.
 
-When systemd runs Redis, the role restarts Redis if the binary of the running server was replaced. This includes a re-run after a run that stopped before the restart.
+When systemd runs Redis, the role restarts Redis if the binary of the running server was replaced. This includes a re-run after a run that stopped before the restart. When `redis_sentinel` is true, the role restarts `sentinel_<redis_sentinel_port>` instead.
+
+In check mode, the role does not extract the source of a new `redis_version`. It then ignores the errors of the DavidWittman.redis install tasks only, because their working directory does not exist.
 
 The role does not install a version older than the installed one, because an older Redis might not read data that a newer Redis wrote. To install it anyway, set `redis_allow_downgrade: true`. The role does not do this check when `redis_version` is not a numeric version.
 

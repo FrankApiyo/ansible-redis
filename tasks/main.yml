@@ -8,6 +8,11 @@
   vars:
     redis_live_dir: "{{ redis_install_dir | default('/opt/redis') }}"
     redis_source_dir: "/usr/local/src/redis-{{ redis_version }}"
+    redis_runs_sentinel: "{{ redis_sentinel | default(false) | bool }}"
+    redis_unit: >-
+      {{ ('sentinel_' ~ (redis_sentinel_port | default(26379))) if redis_runs_sentinel
+      else (redis_service_name | default('redis_' ~ (redis_port | default(6379)))) }}
+    redis_restart_handler: "{{ 'restart sentinel' if redis_runs_sentinel else 'restart redis' }}"
   block:
     - name: Check the Redis variables
       ansible.builtin.include_role:
@@ -100,7 +105,7 @@
             mkdir -p {{ (redis_live_dir ~ '/bin') | quote }};
             for f in {{ redis_staging_dir | quote }}/bin/*; do mv -f "$f" {{ (redis_live_dir ~ '/bin/') | quote }}; done
           changed_when: true
-          notify: restart redis
+          notify: "{{ redis_restart_handler }}"
       always:
         - name: Remove the Redis staging directory
           ansible.builtin.file:
@@ -112,8 +117,6 @@
       ansible.builtin.shell: >-
         pid=$(systemctl show --property MainPID --value {{ redis_unit | quote }});
         if [ "${pid:-0}" -gt 0 ]; then readlink /proc/"$pid"/exe; fi
-      vars:
-        redis_unit: "{{ redis_service_name | default('redis_' ~ (redis_port | default(6379))) }}"
       register: redis_running_exe
       changed_when: false
       failed_when: false
@@ -128,7 +131,15 @@
         - redis_as_service | default(true) | bool
         - redis_running_exe.stdout | default('') is search(' [(]deleted[)]$')
       changed_when: true
-      notify: restart redis
+      notify: "{{ redis_restart_handler }}"
+
+- name: Check the Redis variables
+  ansible.builtin.import_role:
+    name: DavidWittman.redis
+    tasks_from: check_vars.yml
+  when: not (redis_install_from_source | bool)
+  tags:
+    - redis
 
 - name: Find the extracted Redis source
   ansible.builtin.stat:
@@ -138,16 +149,61 @@
   tags:
     - redis
 
-# Check mode does not extract the source of a new version, so the upstream compile and install fail.
-# Only in that case, check mode ignores the errors of DavidWittman.redis.
-- name: Install and configure Redis  # noqa: ignore-errors
+# Check mode does not extract the source of a new version. The upstream compile and install then fail, because their working directory does not exist.
+- name: Install Redis  # noqa: ignore-errors
   ansible.builtin.import_role:
     name: DavidWittman.redis
+    tasks_from: install.yml
+  become: true
+  become_user: root
+  when: redis_install_from_source | bool
+  ignore_errors: "{{ ansible_check_mode and not (redis_source_makefile.stat.exists | default(false)) }}"
+  tags:
+    - redis
+    - install
+
+- name: Install Redis from the package repository
+  ansible.builtin.import_role:
+    name: DavidWittman.redis
+    tasks_from: install_from_repo.yml
+  become: true
+  become_user: root
+  when: not (redis_install_from_source | bool)
+  tags:
+    - redis
+    - install
+
+- name: Configure the Redis server
+  ansible.builtin.import_role:
+    name: DavidWittman.redis
+    tasks_from: server.yml
   vars:
     redis_bind: "{{ redis_bind_address }}"
   become: true
   become_user: root
-  ignore_errors: "{{ ansible_check_mode and (redis_install_from_source | default(true) | bool) and not (redis_source_makefile.stat.exists | default(false)) }}"
+  when: not (redis_sentinel | bool)
+  tags:
+    - redis
+    - config
+
+- name: Configure Redis Sentinel
+  ansible.builtin.import_role:
+    name: DavidWittman.redis
+    tasks_from: sentinel.yml
+  become: true
+  become_user: root
+  when: redis_sentinel | bool
+  tags:
+    - redis
+    - config
+
+- name: Write the Redis local facts
+  ansible.builtin.import_role:
+    name: DavidWittman.redis
+    tasks_from: local_facts.yml
+  become: true
+  become_user: root
+  when: redis_local_facts | bool
   tags:
     - redis
 
