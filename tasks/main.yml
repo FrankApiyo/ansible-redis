@@ -15,7 +15,7 @@
       else (redis_service_name | default('redis_' ~ (redis_port | default(6379)))) }}
     redis_restart_handler: "{{ 'restart sentinel' if redis_runs_sentinel else 'restart redis' }}"
   block:
-    # Static imports load the handlers before the last import below, so a notification never runs a copy with this block's `when`.
+    # Static imports, so the last import of this file loads the handlers that run.
     - name: Check the Redis variables
       ansible.builtin.import_role:
         name: DavidWittman.redis
@@ -131,7 +131,7 @@
       changed_when: true
       notify: "{{ redis_restart_handler }}"
 
-- name: Check the Redis variables
+- name: Check the Redis variables for the package install
   ansible.builtin.import_role:
     name: DavidWittman.redis
     tasks_from: check_vars.yml

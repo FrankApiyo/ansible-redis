@@ -17,6 +17,11 @@
       register: redis_cli_version
       changed_when: false
 
+    - name: Read the address Redis listens on
+      ansible.builtin.command: /opt/redis/bin/redis-cli -h 127.0.0.1 config get bind
+      register: redis_bind_config
+      changed_when: false
+
     - name: Read the Redis local facts
       ansible.builtin.slurp:
         src: /etc/ansible/facts.d/redis.fact
@@ -28,6 +33,7 @@
           - redis_ping.stdout == 'PONG'
           - "'redis_version:8.10.2' in redis_info.stdout_lines"
           - redis_cli_version.stdout is search('^redis-cli 8[.]10[.]2( |$)')
+          - redis_bind_config.stdout_lines == ['bind', '127.0.0.1']
           - (redis_fact_file.content | b64decode | from_json).bind == '127.0.0.1'
 
     - name: Find the backup cron job file
@@ -185,6 +191,15 @@
         dest: "/root/redis-{{ redis_version }}.tar.gz"
         mode: "0644"
 
+    # The role does not extract or build a source tree again, so remove the one from an earlier verify run.
+    - name: Remove the broken source from an earlier run
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/src/redis-0.0.0-broken
+        - /usr/local/src/redis-0.0.0-broken.tar.gz
+
     - name: Run the role with the broken source
       block:
         - name: Upgrade to the broken version
@@ -231,7 +246,7 @@
         name: redis_6379
       register: server_before_config
 
-    # With --tags config, the build block does not run, so the last loaded copy of the handlers comes from a static import.
+    # Local facts are off. Only the last import of the role, which has no condition, can restart Redis.
     - name: Write a playbook that changes the Redis config and has local facts off
       ansible.builtin.copy:
         dest: "{{ tags_playbook }}"
@@ -257,6 +272,7 @@
         --tags config {{ tags_playbook | quote }}
       environment:
         ANSIBLE_NOCOLOR: "1"
+        ANSIBLE_FORCE_COLOR: "0"
       register: config_run
       changed_when: true
       delegate_to: localhost

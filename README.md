@@ -31,10 +31,10 @@ The role does not install a version older than the installed one, because an old
 ## Tags
 
 - `redis` runs all tasks except the backup tasks.
-- `install` downloads, builds and installs Redis. When `redis_install_from_source` is false, it installs the Redis package.
+- `install` downloads, builds and installs Redis. When `redis_install_from_source` is false, it installs the Redis package. On a host that has no Redis service yet, also run `config`, because the restart after the install needs the service.
 - `download` downloads and extracts the Redis source.
 - `config` configures and starts Redis or Sentinel.
-- `backup` and `gpg-import` run the backup tasks.
+- `backup` runs the backup tasks. `gpg-import` runs only the import of the backup GPG keys.
 
 ## Backup
 
