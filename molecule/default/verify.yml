@@ -12,11 +12,17 @@
       register: redis_info
       changed_when: false
 
+    - name: Read the installed redis-cli version
+      ansible.builtin.command: /opt/redis/bin/redis-cli --version
+      register: redis_cli_version
+      changed_when: false
+
     - name: Assert Redis answers and runs the requested version
       ansible.builtin.assert:
         that:
           - redis_ping.stdout == 'PONG'
           - "'redis_version:8.10.2' in redis_info.stdout_lines"
+          - redis_cli_version.stdout is search('^redis-cli 8[.]10[.]2( |$)')
 
     - name: Find the backup cron job file
       ansible.builtin.stat:
@@ -142,20 +148,23 @@
         mode: "0644"
       delegate_to: localhost
       loop:
-        # Like install(1), the install replaces redis-server instead of writing into it.
+        # From Redis 8.12, the top-level install also builds the bundled modules. The role must install from src.
         - path: Makefile
           content: |
             .RECIPEPREFIX = >
             install:
-            >mkdir -p $(PREFIX)/bin
-            >rm -f $(PREFIX)/bin/redis-server
-            >echo partial > $(PREFIX)/bin/redis-server
-            >false
+            >true
+        # Like install(1), the install replaces redis-server instead of writing into it.
         - path: src/Makefile
           content: |
             .RECIPEPREFIX = >
             all:
             >cp /bin/true redis-server
+            install:
+            >mkdir -p $(PREFIX)/bin
+            >rm -f $(PREFIX)/bin/redis-server
+            >echo partial > $(PREFIX)/bin/redis-server
+            >false
 
     - name: Pack the broken source tree  # noqa: command-instead-of-module
       ansible.builtin.command:
@@ -206,6 +215,62 @@
               - redis_ping_after_failure.stdout == 'PONG'
               - redis_staging_dirs.matched == 0
 
+- name: Verify a config change restarts Redis when only the config tasks run
+  hosts: all
+  vars:
+    tags_playbook: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/config-tag.yml"
+  tasks:
+    - name: Read the Redis server process before the config change
+      ansible.builtin.systemd:
+        name: redis_6379
+      register: server_before_config
+
+    # With --tags config, the build block does not run, so the last loaded copy of the handlers comes from a static import.
+    - name: Write a playbook that changes the Redis config and has local facts off
+      ansible.builtin.copy:
+        dest: "{{ tags_playbook }}"
+        mode: "0644"
+        content: |
+          - name: Change the Redis config
+            hosts: all
+            vars:
+              redis_version: "8.10.2"
+              redis_bind_address: "127.0.0.1"
+              redis_backup_enabled: false
+              redis_local_facts: false
+              redis_timeout: 300
+            tasks:
+              - name: Run the role
+                ansible.builtin.import_role:
+                  name: {{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') }}
+      delegate_to: localhost
+
+    - name: Run the config tasks of the role  # noqa: command-instead-of-module
+      ansible.builtin.command: >-
+        ansible-playbook --inventory {{ lookup('env', 'MOLECULE_INVENTORY_FILE') | quote }}
+        --tags config {{ tags_playbook | quote }}
+      register: config_run
+      changed_when: true
+      delegate_to: localhost
+
+    - name: Read the Redis server process after the config change
+      ansible.builtin.systemd:
+        name: redis_6379
+      register: server_after_config
+
+    - name: Read the Redis timeout
+      ansible.builtin.command: /opt/redis/bin/redis-cli -h 127.0.0.1 config get timeout
+      register: redis_timeout_after
+      changed_when: false
+
+    - name: Assert the config change restarted Redis
+      ansible.builtin.assert:
+        that:
+          - server_before_config.status.MainPID | int > 0
+          - server_after_config.status.MainPID != server_before_config.status.MainPID
+          - redis_timeout_after.stdout_lines == ['timeout', '300']
+        fail_msg: "{{ config_run.stdout_lines[-12:] }}"
+
 - name: Verify a Sentinel host restarts Sentinel when its binary was replaced
   hosts: all
   vars:
@@ -213,6 +278,12 @@
     redis_bind_address: "127.0.0.1"
     redis_backup_enabled: false
     redis_sentinel: true
+    # Sentinel does not resolve host names unless resolve-hostnames is set.
+    redis_sentinel_monitors:
+      - name: master01
+        host: 127.0.0.1
+        port: 6379
+        quorum: 1
   tasks:
     - name: Run the role as a Sentinel
       ansible.builtin.include_role:
@@ -228,7 +299,7 @@
         && mv -f /opt/redis/bin/.redis-server.new /opt/redis/bin/redis-server
       changed_when: true
 
-    # Only Sentinel keeps the replaced binary, so the role must read the Sentinel unit to find it.
+    # Only Sentinel keeps the replaced binary.
     - name: Restart the Redis server on the new binary
       ansible.builtin.systemd:
         name: redis_6379
@@ -271,6 +342,9 @@
           - sentinel_after.stdout_lines[1] is not search(' [(]deleted[)]$')
           - server_before.status.MainPID | int > 0
           - server_after.status.MainPID == server_before.status.MainPID
+          # Sentinel rewrites its own config file, so the upstream config task also restarts it. Check the role found the replaced binary.
+          - redis_running_exe.cmd is search('sentinel_26379')
+          - redis_running_exe.stdout is search(' [(]deleted[)]$')
         fail_msg: >-
           sentinel before: {{ sentinel_before.stdout_lines }} after: {{ sentinel_after.stdout_lines }}
           server: {{ server_before.status.MainPID }} -> {{ server_after.status.MainPID }}
