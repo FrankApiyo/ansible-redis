@@ -6,6 +6,12 @@
     redis_bind_address: "127.0.0.1"
     redis_backup_enabled: false
   tasks:
+    # Redis 8.2 builds a C++ library, so the role must install g++.
+    - name: Remove the C++ compiler before the role builds Redis 8.2
+      ansible.builtin.apt:
+        name: g++
+        state: absent
+
     - name: Install an older Redis to upgrade from
       ansible.builtin.include_role:
         name: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') }}"
@@ -16,8 +22,3 @@
         dest: /root/redis-server-8.2.1
         remote_src: true
         mode: "0755"
-
-    - name: Remove the C++ compiler so the role must install it
-      ansible.builtin.apt:
-        name: g++
-        state: absent

@@ -2,6 +2,7 @@
 - name: Build and install Redis from source
   when: redis_install_from_source | default(true) | bool
   become: true
+  become_user: root
   tags:
     - redis
   vars:
@@ -12,6 +13,9 @@
       ansible.builtin.include_role:
         name: DavidWittman.redis
         tasks_from: check_vars.yml
+        apply:
+          tags:
+            - redis
 
     - name: Read the installed Redis version
       ansible.builtin.command: "{{ redis_live_dir }}/bin/redis-server --version"
@@ -20,7 +24,7 @@
       failed_when: false
       check_mode: false
 
-    # Redis cannot load data that a newer Redis wrote.
+    # An older Redis might not read data that a newer Redis wrote.
     - name: Refuse to install an older Redis
       ansible.builtin.fail:
         msg: >-
@@ -38,13 +42,19 @@
       ansible.builtin.include_role:
         name: DavidWittman.redis
         tasks_from: download.yml
+        apply:
+          tags:
+            - redis
 
     - name: Install the Redis build dependencies
       ansible.builtin.include_role:
         name: DavidWittman.redis
         tasks_from: dependencies.yml
+        apply:
+          tags:
+            - redis
 
-    - name: Install the C++ compiler Redis 8 needs to build
+    - name: Install the C++ compiler that Redis 8.0 to 8.6 need to build
       ansible.builtin.apt:
         name: g++
         state: present
@@ -54,7 +64,7 @@
 
     # From Redis 8.10, a plain `make` also builds the bundled modules. They need toolchains that this role does not install.
     # DavidWittman.redis skips its own compile once src/redis-server exists.
-    - name: Build the Redis server without the bundled modules
+    - name: Build Redis without the bundled modules
       ansible.builtin.shell: >-
         umask 0022 && make -C src -j{{ ansible_facts['processor_nproc'] | default(1) }}
         {{ '32bit' if redis_make_32bit | default(false) | bool else 'all' }}
@@ -70,9 +80,9 @@
         - not ansible_check_mode
         - ('v=' ~ redis_version ~ ' ') not in redis_installed_version.stdout
       vars:
-        redis_staging_dir: "{{ redis_live_dir }}/.staging-{{ redis_version }}"
+        redis_staging_dir: "{{ redis_live_dir }}/.staging"
       block:
-        - name: Stage the built Redis next to the live install
+        - name: Stage the built Redis in the install directory
           ansible.builtin.shell: "rm -rf {{ redis_staging_dir | quote }} && umask 0022 && make PREFIX={{ redis_staging_dir | quote }} install"
           args:
             chdir: "{{ redis_source_dir }}"
@@ -138,7 +148,7 @@
     redis_bind: "{{ redis_bind_address }}"
   become: true
   become_user: root
-  ignore_errors: "{{ ansible_check_mode and not (redis_source_makefile.stat.exists | default(false)) }}"
+  ignore_errors: "{{ ansible_check_mode and (redis_install_from_source | default(true) | bool) and not (redis_source_makefile.stat.exists | default(false)) }}"
   tags:
     - redis
 
@@ -157,7 +167,7 @@
     - backup
     - gpg-import
 
-- name: Back up Redis
+- name: Schedule Redis backups
   ansible.builtin.import_role:
     name: onaio.backup
   vars:

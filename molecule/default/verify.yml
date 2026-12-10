@@ -18,7 +18,7 @@
           - redis_ping.stdout == 'PONG'
           - "'redis_version:8.10.2' in redis_info.stdout_lines"
 
-    - name: Read the backup cron job file
+    - name: Find the backup cron job file
       ansible.builtin.stat:
         path: /etc/cron.d/backup_redis
       register: redis_backup_cron
@@ -102,7 +102,7 @@
           ansible.builtin.include_role:
             name: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') }}"
 
-        - name: Fail because the role installed the older version
+        - name: Fail because the role did not refuse the downgrade
           ansible.builtin.fail:
             msg: The role installed an older Redis
       rescue:
@@ -133,7 +133,8 @@
         mode: "0755"
       delegate_to: localhost
 
-    # The server builds, so only the staged install fails.
+    # The build succeeds and the install writes a partial redis-server, then fails.
+    # The version is not numeric, so the downgrade check skips it.
     - name: Create a Redis source tree whose install fails
       ansible.builtin.copy:
         dest: "{{ broken_source }}/{{ item.path }}"
@@ -142,7 +143,7 @@
       delegate_to: localhost
       loop:
         - path: Makefile
-          content: ".RECIPEPREFIX = >\ninstall:\n>false\n"
+          content: ".RECIPEPREFIX = >\ninstall:\n>mkdir -p $(PREFIX)/bin\n>echo partial > $(PREFIX)/bin/redis-server\n>false\n"
         - path: src/Makefile
           content: ".RECIPEPREFIX = >\nall:\n>cp /bin/true redis-server\n"
 
@@ -190,7 +191,7 @@
         - name: Assert the failed install left the old Redis in place
           ansible.builtin.assert:
             that:
-              - ansible_failed_task.name is search('Stage the built Redis next to the live install$')
+              - ansible_failed_task.name is search('Stage the built Redis in the install directory$')
               - "'v=8.10.2 ' in redis_after_failure.stdout"
               - redis_ping_after_failure.stdout == 'PONG'
               - redis_staging_dirs.matched == 0
